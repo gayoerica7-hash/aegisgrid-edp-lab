@@ -1,0 +1,14 @@
+{
+  "name": "aegisgrid-edp-lab",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Decoupled incident telemetry and alert system",
+  "scripts": {
+    "test": "node --test",
+    "start": "node src/server/demo.js"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
