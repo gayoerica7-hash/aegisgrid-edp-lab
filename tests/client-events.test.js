@@ -123,14 +123,26 @@ test("live region urgency matches normal, critical, and resolved updates", () =>
   widget.destroy();
 });
 
-test("resolveAlert emits the resolved incident ID", () => {
+test("resolveAlert removes an existing alert and dispatches resolved event", () => {
   const model = new AlertStateModel();
-  let resolvedId;
+
+  let resolvedIncident = null;
+
   model.addEventListener(EVENTS.ALERT_RESOLVED, event => {
-    resolvedId = event.detail.incidentId;
+    resolvedIncident = event.detail.incidentId;
   });
-  model.triggerAlert("INC-4", "warning", "Test");
-  model.resolveAlert("INC-4");
-  assert.equal(resolvedId, "INC-4");
-  assert.equal(model.getAlerts().length, 0);
+
+  model.triggerAlert(
+    "INC-100",
+    "critical",
+    "High pressure detected"
+  );
+
+  const result = model.resolveAlert("INC-100");
+
+  assert.equal(result, true);
+  assert.equal(resolvedIncident, "INC-100");
+  assert.equal(model.alerts.has("INC-100"), false);
+
+  model.destroy();
 });
