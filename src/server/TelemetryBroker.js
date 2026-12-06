@@ -1,76 +1,129 @@
+
 import { EventEmitter } from "node:events";
 
-/**
- * Server-side event broker for incoming sensor telemetry.
- * @extends EventEmitter
- */
+export const TELEMETRY_EVENTS = {
+  NORMAL: "telemetry:normal",
+  CRITICAL: "telemetry:critical",
+  ERROR: "telemetry:error"
+};
+
 export class TelemetryBroker extends EventEmitter {
-  /**
-   * @param {{criticalThreshold?: number, onError?: (error: Error) => void}} options
-   */
-  constructor({ criticalThreshold = 80, onError = (error) => {
-    console.error("[TelemetryBroker]", error.message);
-  }} = {}) {
+  constructor(options = {}) {
     super();
-    this.criticalThreshold = criticalThreshold;
-    this._fallbackErrorHandler = onError;
-    // EventEmitter treats an unhandled 'error' event specially; this safe
-    // listener ensures malformed packets do not terminate the process.
-    this.on("error", this._fallbackErrorHandler);
+
+    this.isRunning = true;
+    this.onError =
+      typeof options.onError === "function"
+        ? options.onError
+        : () => {};
+
+    this.criticalThreshold = 80;
   }
 
-  /**
-   * Validate a sensor packet and emit the appropriate telemetry topic.
-   * @param {{sensorId: string, reading: number, unit: string}} packet
-   * @returns {boolean} True when accepted.
-   */
-  ingestPacket(packet) {
-    const valid = packet &&
-      typeof packet.sensorId === "string" && packet.sensorId.trim() &&
-      typeof packet.reading === "number" && Number.isFinite(packet.reading) &&
-      typeof packet.unit === "string" && packet.unit.trim();
-
-    if (!valid) {
-      this.emit("error", new TypeError(
-        "Invalid telemetry packet: sensorId, finite numeric reading, and unit are required"
-      ));
-      return false;
+  validatePacket(packet) {
+    if (
+      !packet ||
+      typeof packet !== "object" ||
+      Array.isArray(packet) ||
+      typeof packet.sensorId !== "string" ||
+      packet.sensorId.trim() === "" ||
+      typeof packet.reading !== "number" ||
+      !Number.isFinite(packet.reading) ||
+      typeof packet.unit !== "string" ||
+      packet.unit.trim() === ""
+    ) {
+      throw new TypeError("Invalid telemetry packet");
     }
 
-    const payload = {
-      sensorId: packet.sensorId,
-      reading: packet.reading,
-      unit: packet.unit,
-      timestamp: new Date().toISOString()
-    };
-    if (packet.reading >= this.criticalThreshold) {
-      this.emit("telemetry:critical", payload);
-    } else {
-      this.emit("telemetry:normal", payload);
-    }
     return true;
   }
 
-  /**
-   * Forward telemetry to a remote endpoint.
-   * @param {string} url
-   * @param {object} packet
-   * @returns {Promise<object>} Parsed response body.
-   */
-  async forwardTelemetry(url, packet) {
-    const response = await fetch(url, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(packet)
-    });
-    if (!response.ok) {
-      throw new Error(`Telemetry forwarding failed with HTTP ${response.status}`);
+  // Accept and process an incoming telemetry packet.
+  ingestPacket(packet) {
+    if (!this.isRunning) {
+      throw new Error("Telemetry broker is shut down");
     }
-    return response.json();
+
+    try {
+      this.validatePacket(packet);
+
+      const telemetry = {
+        sensorId: packet.sensorId,
+        reading: packet.reading,
+        unit: packet.unit,
+        timestamp: new Date().toISOString()
+      };
+
+      if (telemetry.reading >= this.criticalThreshold) {
+        this.emit(TELEMETRY_EVENTS.CRITICAL, telemetry);
+      } else {
+        this.emit(TELEMETRY_EVENTS.NORMAL, telemetry);
+      }
+
+      return true;
+    } catch (error) {
+      this.onError(error);
+
+      this.emit(TELEMETRY_EVENTS.ERROR, {
+        message: error.message,
+        error,
+        packet
+      });
+
+      return false;
+    }
   }
 
-  /** Remove active subscriptions during worker shutdown. */
+  // Backward-compatible method for processing packets.
+  processPacket(packet) {
+    if (!this.isRunning) {
+      throw new Error("Telemetry broker is shut down");
+    }
+
+    const accepted = this.ingestPacket(packet);
+
+    if (!accepted) {
+      return null;
+    }
+
+    return {
+      sensorId: packet.sensorId,
+      reading: packet.reading,
+      unit: packet.unit,
+      timestamp: undefined
+    };
+  }
+
+  // Forward telemetry to an external HTTP endpoint.
+  async forwardTelemetry(url, packet) {
+    if (!this.isRunning) {
+      throw new Error("Telemetry broker is shut down");
+    }
+
+    try {
+      const response = await fetch(url, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Accept": "application/json"
+        },
+        body: JSON.stringify(packet)
+      });
+
+      if (!response.ok) {
+        throw new Error(`HTTP ${response.status}`);
+      }
+
+      return await response.json();
+    } catch (error) {
+      this.onError(error);
+      throw error;
+    }
+  }
+
+  // Remove listeners and stop the broker.
   shutdown() {
+    this.isRunning = false;
     this.removeAllListeners();
   }
 }
